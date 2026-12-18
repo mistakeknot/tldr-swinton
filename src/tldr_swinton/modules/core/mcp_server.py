@@ -1,22 +1,24 @@
 """
 TLDR MCP Server - Model Context Protocol interface for TLDR.
 
-Provides 1:1 mapping with TLDR daemon commands, enabling AI tools
-(OpenCode, Claude Desktop, Claude Code) to use TLDR's code analysis.
+Exposes a focused 6-tool default ("core") profile for Claude Code to keep
+session tool-schema overhead minimal while preserving all 26 analysis
+functions in Python, CLI (`tldrs`), and the opt-in "full" MCP profile.
 
 Usage:
-    tldr-mcp --project /path/to/project
+    tldr-mcp --project /path/to/project [--profile core|full]
 """
 
 import hashlib
 import json
 import logging
+import os
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -33,24 +35,129 @@ except ImportError:  # pragma: no cover - optional dependency
         return kwargs
 
 
-_INSTRUCTIONS = (
-    "tldr-code: token-efficient code reconnaissance. Tools: extract (file map), "
-    "structure (directory symbols), context (call graph), diff_context (changed code), "
-    "impact (reverse call graph), semantic (meaning search). "
+DEFAULT_MCP_PROFILE = "core"
+VALID_MCP_PROFILES: tuple[str, ...] = ("core", "full")
+
+CORE_TOOL_NAMES: tuple[str, ...] = (
+    "extract",
+    "structure",
+    "context",
+    "diff_context",
+    "impact",
+    "semantic",
+)
+
+DEFERRED_TOOL_ROUTING: dict[str, str] = {
+    "tree": "Built-in Glob or CLI `tldrs tree`",
+    "search": "Built-in Grep or CLI `tldrs search <pattern>`",
+    "imports": "Built-in Read, MCP `extract`, or CLI `tldrs imports <file>`",
+    "cfg": "CLI `tldrs cfg <file> <func>`",
+    "dfg": "CLI `tldrs dfg <file> <func>`",
+    "slice": "CLI `tldrs slice <file> <func> <line>`",
+    "dead": "CLI `tldrs dead <project>`",
+    "arch": "CLI `tldrs arch <project>`",
+    "calls": "CLI `tldrs calls <project>` (prefer MCP `context` or `impact`)",
+    "importers": "CLI `tldrs importers <module> <project>`",
+    "semantic_index": "CLI `tldrs index <project>` or `tldrs semantic index <project>`",
+    "semantic_info": "CLI `tldrs index --info` or `tldrs doctor`",
+    "diagnostics": "CLI `tldrs diagnostics <path>`",
+    "change_impact": "CLI `tldrs change-impact --git`",
+    "delegate": "CLI `tldrs packet <task>` or `tldrs context <entry> --delegate <task>`",
+    "verify_coherence": "CLI `tldrs diff-context` (auto-verifies multi-file diffs)",
+    "structural_search": "CLI `tldrs structural '<pattern>'` or `/tldrs-structural`",
+    "distill": "CLI `tldrs distill --task <task>`",
+    "hotspots": "CLI `tldrs hotspots`",
+    "status": "CLI `tldrs daemon status`",
+}
+
+ALL_TOOL_NAMES: tuple[str, ...] = (
+    "tree",
+    "structure",
+    "search",
+    "extract",
+    "context",
+    "cfg",
+    "dfg",
+    "slice",
+    "impact",
+    "dead",
+    "arch",
+    "calls",
+    "imports",
+    "importers",
+    "semantic",
+    "semantic_index",
+    "semantic_info",
+    "diagnostics",
+    "change_impact",
+    "delegate",
+    "verify_coherence",
+    "diff_context",
+    "structural_search",
+    "distill",
+    "hotspots",
+    "status",
+)
+
+_INSTRUCTIONS_CORE = (
+    "tldr-code: 6 core code-reconnaissance tools — extract (file signatures), "
+    "structure (directory codemap), context (call graph), diff_context (git diff symbols), "
+    "impact (callers), semantic (concept search; index via `tldrs index .`). "
+    "Use `tldrs` CLI for cfg/dfg/slice/arch/dead/structural/change-impact/distill/status."
+)
+
+_INSTRUCTIONS_FULL = (
+    "tldr-code: full 26-tool code-analysis surface. Start with the 6 core tools: "
+    "extract, structure, context, diff_context, impact, semantic. "
     "Run semantic_index() once before semantic queries; semantic_info() reports backend status."
 )
 
+_INSTRUCTIONS = _INSTRUCTIONS_CORE
+
 
 class _NoMCP:
-    def __init__(self, name: str, **kwargs) -> None:
+    def __init__(self, name: str, instructions: str = "", **kwargs) -> None:
         self.name = name
+        self.instructions = instructions
+        self._registered: dict[str, tuple[Callable[..., Any], str]] = {}
 
-    def tool(self, **kwargs):
+    def tool(self, description: str = "", **kwargs):
         def decorator(fn):
+            self._registered[fn.__name__] = (fn, description)
             return fn
         return decorator
 
-mcp = FastMCP("tldr-code", instructions=_INSTRUCTIONS) if _MCP_AVAILABLE else _NoMCP("tldr-code")
+    def run(self, transport: str = "stdio") -> None:
+        raise RuntimeError(
+            "tldr-mcp requires FastMCP from 'mcp>=1.26.0,<2.0.0' "
+            "(install with: uv pip install 'tldr-swinton[mcp-server]' or "
+            "uv pip install 'mcp>=1.26.0,<2.0.0')"
+        )
+
+
+def resolve_mcp_profile(profile: str | None = None) -> str:
+    """Resolve and strictly validate the MCP tool profile ('core' or 'full').
+
+    Exact case-sensitive match only (no stripping or lowercasing):
+    - Explicit `profile` argument overrides `TLDR_MCP_PROFILE`.
+    - When `profile` is None and `TLDR_MCP_PROFILE` is unset, defaults to 'core'.
+    - When `profile` is provided, or when `TLDR_MCP_PROFILE` is set in the
+      environment (even to '' or whitespace), it must equal 'core' or 'full'
+      exactly; otherwise ValueError is raised (fail closed).
+    """
+    if profile is not None:
+        raw = profile
+    elif "TLDR_MCP_PROFILE" not in os.environ:
+        return DEFAULT_MCP_PROFILE
+    else:
+        raw = os.environ["TLDR_MCP_PROFILE"]
+
+    if not isinstance(raw, str) or raw not in VALID_MCP_PROFILES:
+        valid = ", ".join(VALID_MCP_PROFILES)
+        raise ValueError(
+            f"Unknown TLDR MCP profile {raw!r}; expected exact match in: {valid}"
+        )
+    return raw
 
 
 def _get_socket_path(project: str) -> Path:
@@ -158,10 +265,6 @@ def _format_context_result(result: dict | str, fmt: str) -> str:
 # === NAVIGATION TOOLS ===
 
 
-@mcp.tool(description=(
-    "File tree listing — paths only, no symbols. "
-    "Use for initial orientation in unfamiliar projects."
-))
 def tree(
     project: Annotated[str, Field(description="Project root directory")] = ".",
     extensions: Annotated[list[str] | None, Field(description="Filter by extensions (e.g. [\".py\", \".ts\"])")] = None,
@@ -177,14 +280,10 @@ def tree(
     )
 
 
-@mcp.tool(description=(
-    "Get all symbols (functions, classes, imports) across a directory. ~500 tokens. "
-    "Use INSTEAD OF Glob + multiple Read calls to survey a codebase area."
-))
 def structure(
-    project: Annotated[str, Field(description="Project root directory")] = ".",
-    language: Annotated[str, Field(description="Programming language (python, typescript, go, rust, etc.)")] = "python",
-    max_results: Annotated[int, Field(description="Maximum files to analyze")] = 100,
+    project: Annotated[str, Field(description="Project root")] = ".",
+    language: Annotated[str, Field(description="Language (python, typescript, go, rust, etc.)")] = "python",
+    max_results: Annotated[int, Field(description="Max files")] = 100,
 ) -> dict:
     """Get code structure (codemaps) - functions, classes, imports per file."""
     return _send_command(
@@ -193,7 +292,6 @@ def structure(
     )
 
 
-@mcp.tool(description="Regex search across project files. Built-in Grep is usually sufficient; use this only when the daemon is already running.")
 def search(
     project: Annotated[str, Field(description="Project root directory")],
     pattern: Annotated[str, Field(description="Regex pattern to search for")],
@@ -205,14 +303,9 @@ def search(
     )
 
 
-@mcp.tool(description=(
-    "Get function/class signatures and line numbers from a file. "
-    "With compact=True: ~200 tokens vs ~2000+ for Read. "
-    "Use INSTEAD OF Read when exploring what a file contains."
-))
 def extract(
-    file: Annotated[str, Field(description="Path to source file")],
-    compact: Annotated[bool, Field(description="Return signatures+line numbers only (~87% smaller). Default False.")] = False,
+    file: Annotated[str, Field(description="Source file path")],
+    compact: Annotated[bool, Field(description="Signatures + line numbers only (~87% smaller)")] = False,
 ) -> dict:
     """Extract code structure from a file."""
     if compact:
@@ -225,22 +318,17 @@ def extract(
 # === CONTEXT TOOLS (Key differentiator - 93%+ token savings) ===
 
 
-@mcp.tool(description=(
-    "Follow call graph from a symbol — signatures of callees/callers at specified depth. "
-    "~400 tokens vs reading all related files. "
-    "Use INSTEAD OF manually tracing calls across files."
-))
 def context(
-    project: Annotated[str, Field(description="Project root directory")],
-    entry: Annotated[str, Field(description="Entry point (function_name or Class.method)")],
-    preset: Annotated[str | None, Field(description="Preset (compact, minimal, agent, multi-turn). Overrides format/budget defaults.")] = None,
-    depth: Annotated[int, Field(description="Call graph depth")] = 2,
-    language: Annotated[str, Field(description="Programming language")] = "python",
-    format: Annotated[str, Field(description="Output format (ultracompact, text, json)")] = "ultracompact",
-    budget: Annotated[int | None, Field(description="Token budget (None=unlimited)")] = 4000,
+    project: Annotated[str, Field(description="Project root")],
+    entry: Annotated[str, Field(description="Symbol (func, Class.method, or file.py:func)")],
+    preset: Annotated[str | None, Field(description="compact, minimal, agent, or multi-turn")] = None,
+    depth: Annotated[int, Field(description="Call depth")] = 2,
+    language: Annotated[str, Field(description="Language")] = "python",
+    format: Annotated[str, Field(description="ultracompact, text, or json")] = "ultracompact",
+    budget: Annotated[int | None, Field(description="Token budget")] = 4000,
     with_docs: Annotated[bool, Field(description="Include docstrings")] = False,
-    session_id: Annotated[str | None, Field(description="Session ID for delta caching")] = None,
-    delta: Annotated[bool, Field(description="Track unchanged symbols with [UNCHANGED] markers")] = False,
+    session_id: Annotated[str | None, Field(description="Delta cache session ID")] = None,
+    delta: Annotated[bool, Field(description="Mark unchanged symbols")] = False,
 ) -> str:
     """Get token-efficient LLM context starting from an entry point."""
     # Apply preset defaults (explicit params take precedence)
@@ -276,7 +364,6 @@ def context(
 # === FLOW ANALYSIS TOOLS ===
 
 
-@mcp.tool(description="Control flow graph for a function — basic blocks, edges, cyclomatic complexity. Use for understanding complex branching logic.")
 def cfg(
     file: Annotated[str, Field(description="Path to source file")],
     function: Annotated[str, Field(description="Function name to analyze")],
@@ -290,7 +377,6 @@ def cfg(
     )
 
 
-@mcp.tool(description="Data flow graph for a function — variable references and def-use chains. Use for tracking how data propagates.")
 def dfg(
     file: Annotated[str, Field(description="Path to source file")],
     function: Annotated[str, Field(description="Function name to analyze")],
@@ -304,7 +390,6 @@ def dfg(
     )
 
 
-@mcp.tool(description="Program slice — lines affecting or affected by a given line. Use for understanding data dependencies within a function.")
 def slice(
     file: Annotated[str, Field(description="Path to source file")],
     function: Annotated[str, Field(description="Function name")],
@@ -342,13 +427,9 @@ def _strip_impact_noise(node: dict) -> dict:
     return cleaned
 
 
-@mcp.tool(description=(
-    "Find all callers of a function (reverse call graph). ~300 tokens. "
-    "Use BEFORE renaming, changing signatures, or refactoring. Shows what would break."
-))
 def impact(
-    project: Annotated[str, Field(description="Project root directory")],
-    function: Annotated[str, Field(description="Function name to find callers of")],
+    project: Annotated[str, Field(description="Project root")],
+    function: Annotated[str, Field(description="Function name")],
 ) -> dict:
     """Find all callers of a function (reverse call graph)."""
     result = _send_command(project, {"cmd": "impact", "func": function})
@@ -359,7 +440,6 @@ def impact(
     return result
 
 
-@mcp.tool(description="Find unreachable (dead) code not called from entry points. Expensive — scans entire project call graph.")
 def dead(
     project: Annotated[str, Field(description="Project root directory")],
     entry_points: Annotated[list[str] | None, Field(description="Entry point patterns (default: main, test_, cli)")] = None,
@@ -372,7 +452,6 @@ def dead(
     )
 
 
-@mcp.tool(description="Detect architectural layers (entry/middle/leaf) and circular dependencies from call patterns. Expensive — scans entire project.")
 def arch(
     project: Annotated[str, Field(description="Project root directory")],
     language: Annotated[str, Field(description="Programming language")] = "python",
@@ -381,7 +460,6 @@ def arch(
     return _send_command(project, {"cmd": "arch", "language": language})
 
 
-@mcp.tool(description="Build full cross-file call graph. Expensive — prefer impact() or context() for targeted queries.")
 def calls(
     project: Annotated[str, Field(description="Project root directory")],
     language: Annotated[str, Field(description="Programming language")] = "python",
@@ -393,7 +471,6 @@ def calls(
 # === IMPORT ANALYSIS ===
 
 
-@mcp.tool(description="Parse imports from a source file. Built-in Read is usually sufficient; use this for structured import data.")
 def imports(
     file: Annotated[str, Field(description="Path to source file")],
     language: Annotated[str, Field(description="Programming language")] = "python",
@@ -405,10 +482,6 @@ def imports(
     )
 
 
-@mcp.tool(description=(
-    "Find all files that import a given module. "
-    "Use BEFORE renaming or moving a module to know what breaks."
-))
 def importers(
     project: Annotated[str, Field(description="Project root directory")],
     module: Annotated[str, Field(description="Module name to search for")],
@@ -423,15 +496,10 @@ def importers(
 # === SEMANTIC SEARCH ===
 
 
-@mcp.tool(description=(
-    "Search code by meaning using embeddings. ~300 tokens. "
-    "Finds related functions/classes even without exact keywords. "
-    "Use INSTEAD OF Grep when searching for a concept rather than literal text."
-))
 def semantic(
-    project: Annotated[str, Field(description="Project root directory")],
-    query: Annotated[str, Field(description="Natural language query (e.g. 'authentication logic')")],
-    k: Annotated[int, Field(description="Number of results to return")] = 10,
+    project: Annotated[str, Field(description="Project root")],
+    query: Annotated[str, Field(description="Natural-language concept query")],
+    k: Annotated[int, Field(description="Result count")] = 10,
 ) -> dict:
     """Semantic code search using embeddings."""
     return _send_command(
@@ -439,11 +507,6 @@ def semantic(
     )
 
 
-@mcp.tool(description=(
-    "Build or rebuild the semantic search index. "
-    "Run once per project (or after major refactors) before using semantic(). "
-    "Supports FAISS (default) and ColBERT backends."
-))
 def semantic_index(
     project: Annotated[str, Field(description="Project root directory")],
     backend: Annotated[str, Field(description="Backend: 'auto' (detect/prefer colbert), 'faiss', or 'colbert'")] = "auto",
@@ -458,10 +521,6 @@ def semantic_index(
     )
 
 
-@mcp.tool(description=(
-    "Get semantic index metadata — backend type, model, unit count, index path. "
-    "Use to check if an index exists and which backend is active."
-))
 def semantic_info(
     project: Annotated[str, Field(description="Project root directory")] = ".",
 ) -> dict:
@@ -488,10 +547,6 @@ def semantic_info(
 # === QUALITY TOOLS ===
 
 
-@mcp.tool(description=(
-    "Run type checker + linter (pyright + ruff for Python). "
-    "Validate changes before committing."
-))
 def diagnostics(
     path: Annotated[str, Field(description="File or directory path")],
     language: Annotated[str, Field(description="Programming language")] = "python",
@@ -503,10 +558,6 @@ def diagnostics(
     )
 
 
-@mcp.tool(description=(
-    "Find tests affected by changed files via call graph. "
-    "Run only relevant tests after edits instead of the full suite."
-))
 def change_impact(
     project: Annotated[str, Field(description="Project root directory")],
     files: Annotated[list[str] | None, Field(description="Changed files (auto-detects from git if None)")] = None,
@@ -518,10 +569,6 @@ def change_impact(
 # === CONTEXT DELEGATION ===
 
 
-@mcp.tool(description=(
-    "Get a prioritized retrieval plan for a complex task instead of fetching all context upfront. "
-    "Reduces wasted retrieval by 50%+. Returns ordered steps to execute."
-))
 def delegate(
     project: Annotated[str, Field(description="Project root directory")],
     task: Annotated[str, Field(description="What you're trying to accomplish")],
@@ -561,10 +608,6 @@ def delegate(
 # === COHERENCE VERIFICATION ===
 
 
-@mcp.tool(description=(
-    "Check cross-file consistency after multi-file edits — signature mismatches, missing imports. "
-    "Run BEFORE committing when you've changed function signatures or moved code."
-))
 def verify_coherence(
     project: Annotated[str, Field(description="Project root directory")],
     files: Annotated[list[str] | None, Field(description="Files to check (auto-detects from git if None)")] = None,
@@ -583,22 +626,17 @@ def verify_coherence(
 # Because the MCP server is a persistent process, direct calls incur no startup cost.
 
 
-@mcp.tool(description=(
-    "Git-aware context for recent changes — maps diff hunks to symbols, follows callers. "
-    "~800 tokens vs ~4000+ for git diff + Read. "
-    "Start here for any task involving recently modified code."
-))
 def diff_context(
-    project: Annotated[str, Field(description="Project root directory")] = ".",
-    preset: Annotated[str, Field(description="Output preset (compact, minimal, multi-turn)")] = "compact",
-    base: Annotated[str | None, Field(description="Git base ref (default: HEAD~1)")] = None,
-    head: Annotated[str | None, Field(description="Git head ref (default: HEAD)")] = None,
-    budget: Annotated[int | None, Field(description="Override token budget from preset")] = None,
-    language: Annotated[str, Field(description="Programming language")] = "python",
-    session_id: Annotated[str | None, Field(description="Session ID for delta caching")] = None,
-    delta: Annotated[bool, Field(description="Track unchanged symbols with [UNCHANGED] markers")] = False,
-    max_lines: Annotated[int | None, Field(description="Cap output at N lines")] = None,
-    max_bytes: Annotated[int | None, Field(description="Cap output at N bytes")] = None,
+    project: Annotated[str, Field(description="Project root")] = ".",
+    preset: Annotated[str, Field(description="compact, minimal, or multi-turn")] = "compact",
+    base: Annotated[str | None, Field(description="Git base ref")] = None,
+    head: Annotated[str | None, Field(description="Git head ref")] = None,
+    budget: Annotated[int | None, Field(description="Token budget override")] = None,
+    language: Annotated[str, Field(description="Language")] = "python",
+    session_id: Annotated[str | None, Field(description="Delta cache session ID")] = None,
+    delta: Annotated[bool, Field(description="Mark unchanged symbols")] = False,
+    max_lines: Annotated[int | None, Field(description="Line cap")] = None,
+    max_bytes: Annotated[int | None, Field(description="Byte cap")] = None,
 ) -> str:
     """Get git-aware diff context with symbol mapping and adaptive windowing."""
     from ...presets import PRESETS, resolve_auto_session_id
@@ -658,12 +696,6 @@ def diff_context(
     return result_text
 
 
-@mcp.tool(description=(
-    "Search for AST patterns using tree-sitter. Matches code structure, not text. "
-    "Use INSTEAD OF Grep for queries like 'functions returning None' or 'all method calls'. "
-    "Meta-variables: $VAR=any node, $$$ARGS=variadic. "
-    "Example: 'def $FUNC($$$ARGS): return None'"
-))
 def structural_search(
     project: Annotated[str, Field(description="Project root directory")],
     pattern: Annotated[str, Field(description="ast-grep pattern with meta-variables ($VAR, $$$ARGS)")],
@@ -696,10 +728,6 @@ def structural_search(
     }
 
 
-@mcp.tool(description=(
-    "Compressed prescriptive context for a task — files to edit, key signatures, risks. "
-    "Ideal for sub-agent handoff or when you need a plan before diving into code."
-))
 def distill(
     project: Annotated[str, Field(description="Project root directory")],
     task: Annotated[str, Field(description="What you're trying to accomplish")],
@@ -723,7 +751,6 @@ def distill(
     return format_distilled(distilled, budget=budget)
 
 
-@mcp.tool(description="Show most-accessed symbols across sessions. Requires .tldrs/attention.db. Admin/debugging tool.")
 def hotspots(
     project: Annotated[str, Field(description="Project root directory")] = ".",
     top_n: Annotated[int, Field(description="Number of top symbols to return")] = 20,
@@ -739,7 +766,6 @@ def hotspots(
 # === DAEMON MANAGEMENT ===
 
 
-@mcp.tool(description="Daemon status — uptime and cache statistics. Admin/debugging tool.")
 def status(
     project: Annotated[str, Field(description="Project root directory")] = ".",
 ) -> dict:
@@ -747,19 +773,182 @@ def status(
     return _send_command(project, {"cmd": "status"})
 
 
-def main():
+_TOOL_SPECS: dict[str, tuple[Callable[..., Any], str]] = {
+    "extract": (
+        extract,
+        "Function/class signatures and line numbers from a file (~200 tok with compact=True).",
+    ),
+    "structure": (
+        structure,
+        "Directory symbol codemap (functions, classes, imports; ~500 tok).",
+    ),
+    "context": (
+        context,
+        "Call-graph signatures around a symbol at depth (~400 tok).",
+    ),
+    "diff_context": (
+        diff_context,
+        "Git-aware symbol context for recent changes and callers (~800 tok).",
+    ),
+    "impact": (
+        impact,
+        "Reverse call graph — find callers of a function before refactoring (~300 tok).",
+    ),
+    "semantic": (
+        semantic,
+        "Concept/meaning code search via embeddings (~300 tok; index via `tldrs index .`).",
+    ),
+    "tree": (
+        tree,
+        "File tree listing — paths only, no symbols. Use for initial orientation in unfamiliar projects.",
+    ),
+    "search": (
+        search,
+        "Regex search across project files. Built-in Grep is usually sufficient; use this only when the daemon is already running.",
+    ),
+    "cfg": (
+        cfg,
+        "Control flow graph for a function — basic blocks, edges, cyclomatic complexity. Use for understanding complex branching logic.",
+    ),
+    "dfg": (
+        dfg,
+        "Data flow graph for a function — variable references and def-use chains. Use for tracking how data propagates.",
+    ),
+    "slice": (
+        slice,
+        "Program slice — lines affecting or affected by a given line. Use for understanding data dependencies within a function.",
+    ),
+    "dead": (
+        dead,
+        "Find unreachable (dead) code not called from entry points. Expensive — scans entire project call graph.",
+    ),
+    "arch": (
+        arch,
+        "Detect architectural layers (entry/middle/leaf) and circular dependencies from call patterns. Expensive — scans entire project.",
+    ),
+    "calls": (
+        calls,
+        "Build full cross-file call graph. Expensive — prefer impact() or context() for targeted queries.",
+    ),
+    "imports": (
+        imports,
+        "Parse imports from a source file. Built-in Read is usually sufficient; use this for structured import data.",
+    ),
+    "importers": (
+        importers,
+        "Find all files that import a given module. Use BEFORE renaming or moving a module to know what breaks.",
+    ),
+    "semantic_index": (
+        semantic_index,
+        "Build or rebuild the semantic search index. Run once per project before using semantic().",
+    ),
+    "semantic_info": (
+        semantic_info,
+        "Get semantic index metadata — backend type, model, unit count, index path.",
+    ),
+    "diagnostics": (
+        diagnostics,
+        "Run type checker + linter (pyright + ruff for Python). Validate changes before committing.",
+    ),
+    "change_impact": (
+        change_impact,
+        "Find tests affected by changed files via call graph.",
+    ),
+    "delegate": (
+        delegate,
+        "Get a prioritized retrieval plan for a complex task instead of fetching all context upfront.",
+    ),
+    "verify_coherence": (
+        verify_coherence,
+        "Check cross-file consistency after multi-file edits — signature mismatches, missing imports.",
+    ),
+    "structural_search": (
+        structural_search,
+        "Search for AST patterns using tree-sitter. Meta-variables: $VAR=any node, $$$ARGS=variadic.",
+    ),
+    "distill": (
+        distill,
+        "Compressed prescriptive context for a task — files to edit, key signatures, risks.",
+    ),
+    "hotspots": (
+        hotspots,
+        "Show most-accessed symbols across sessions. Requires .tldrs/attention.db. Admin/debugging tool.",
+    ),
+    "status": (
+        status,
+        "Daemon status — uptime and cache statistics. Admin/debugging tool.",
+    ),
+}
+
+
+def get_tool_names_for_profile(profile: str | None = None) -> tuple[str, ...]:
+    """Return the ordered tuple of MCP tool names exposed by a profile."""
+    resolved = resolve_mcp_profile(profile)
+    return CORE_TOOL_NAMES if resolved == "core" else ALL_TOOL_NAMES
+
+
+def create_mcp_server(profile: str | None = None):
+    """Create a FastMCP server configured for the requested tool profile.
+
+    Defaults to the 6-tool Claude-facing 'core' profile (or TLDR_MCP_PROFILE).
+    Pass profile='full' to expose all 26 legacy tools.
+    """
+    resolved = resolve_mcp_profile(profile)
+    instructions = _INSTRUCTIONS_CORE if resolved == "core" else _INSTRUCTIONS_FULL
+    server = (
+        FastMCP("tldr-code", instructions=instructions)
+        if _MCP_AVAILABLE
+        else _NoMCP("tldr-code", instructions=instructions)
+    )
+    for name in get_tool_names_for_profile(resolved):
+        fn, description = _TOOL_SPECS[name]
+        server.tool(description=description)(fn)
+    return server
+
+
+_MCP_SERVERS: dict[str, Any] = {}
+
+
+def get_mcp_server(profile: str | None = None):
+    """Lazily obtain a cached FastMCP server for the resolved profile."""
+    resolved = resolve_mcp_profile(profile)
+    server = _MCP_SERVERS.get(resolved)
+    if server is None:
+        server = create_mcp_server(profile=resolved)
+        _MCP_SERVERS[resolved] = server
+    return server
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve backward-compatible `mcp` attribute without import-time env validation."""
+    if name == "mcp":
+        return get_mcp_server()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"mcp"})
+
+
+def main(argv: list[str] | None = None):
     """Entry point for tldr-mcp command."""
     import argparse
-    import os
 
     parser = argparse.ArgumentParser(description="TLDR MCP Server")
     parser.add_argument("--project", default=".", help="Project root directory")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--profile",
+        choices=VALID_MCP_PROFILES,
+        default=None,
+        help="MCP tool surface profile ('core' = 6 Claude-facing tools, default; 'full' = all 26 tools)",
+    )
+    args = parser.parse_args(argv)
 
     # Set default project for tools that need it
     os.environ["TLDR_PROJECT"] = str(Path(args.project).resolve())
 
-    mcp.run(transport="stdio")
+    server = create_mcp_server(profile=args.profile)
+    server.run(transport="stdio")
 
 
 if __name__ == "__main__":

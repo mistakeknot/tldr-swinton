@@ -88,9 +88,9 @@ all = [
 ]
 # Structural code search — kept as alias for backwards compatibility
 structural = []
-# MCP server (Model Context Protocol)
+# MCP server (Model Context Protocol — FastMCP v1 API)
 mcp-server = [
-    "mcp>=1.0.0",
+    "mcp>=1.26.0,<2.0.0",
 ]
 
 [project.scripts]
