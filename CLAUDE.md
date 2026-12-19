@@ -31,8 +31,8 @@ This project is available as a Claude Code plugin from the [interagency-marketpl
 - `tldrs-map-codebase` - Understand architecture, explore unfamiliar projects
 - `tldrs-interbench-sync` - Sync interbench eval coverage with tldrs capabilities
 
-**MCP tools** (direct tool calls, replace retired skills):
-- `tldr-code` MCP server provides `find`, `context`, `impact`, `cfg`, `dfg`, `extract`, `structural` etc. as native tools
+**MCP tools** (6 core Claude-facing tools by default; full 26 via `--profile full`):
+- `tldr-code` MCP server exposes `extract`, `structure`, `context`, `diff_context`, `impact`, and `semantic` natively; specialized analysis (`cfg`, `dfg`, `slice`, `structural`, `arch`, `dead`, `change-impact`, `distill`, `index`, `daemon status`) routes through the `tldrs` CLI.
 
 ## Publishing
 

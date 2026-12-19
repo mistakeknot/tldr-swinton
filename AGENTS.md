@@ -46,7 +46,7 @@ See `docs/agent-workflow.md` for the full workflow. Summary:
 | Topic | File | Covers |
 |-------|------|--------|
 | Architecture | [agents/architecture.md](agents/architecture.md) | Source layout, extraction pipeline, semantic search pipeline |
-| MCP Server | [agents/mcp-server.md](agents/mcp-server.md) | 24 tools, cost ladder, full tool catalog |
+| MCP Server | [agents/mcp-server.md](agents/mcp-server.md) | 6 core tools default (26 full), cost ladder, CLI routing |
 | Plugin | [agents/plugin.md](agents/plugin.md) | Commands, skills, hooks, file layout, Codex skill |
 | Critical Rules | [agents/critical-rules.md](agents/critical-rules.md) | Import convention, language field, function names, FAISS normalization, incremental index |
 | Data Structures | [agents/data-structures.md](agents/data-structures.md) | FunctionInfo, ModuleInfo, CodeUnit, delta mode, compression, output caps |

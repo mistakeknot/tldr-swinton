@@ -3209,7 +3209,7 @@ requires-dist = [
     { name = "faiss-cpu", marker = "extra == 'full'", specifier = ">=1.7" },
     { name = "faiss-cpu", marker = "extra == 'semantic'", specifier = ">=1.7" },
     { name = "faiss-cpu", marker = "extra == 'semantic-ollama'", specifier = ">=1.7" },
-    { name = "mcp", marker = "extra == 'mcp-server'", specifier = ">=1.0.0" },
+    { name = "mcp", marker = "extra == 'mcp-server'", specifier = ">=1.26.0,<2.0.0" },
     { name = "numpy", marker = "extra == 'full'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'semantic'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'semantic-ollama'", specifier = ">=1.26" },

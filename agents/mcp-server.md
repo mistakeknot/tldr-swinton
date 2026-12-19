@@ -5,7 +5,9 @@ description: Reference the tldr-swinton MCP surface when changing tools, schemas
 
 # MCP Server (`tldr-code`)
 
-The MCP server is the primary agent interface. 24 tools organized by category.
+The Claude-facing MCP server defaults to the **`core` profile (6 tools)** to minimize upfront tool-schema overhead (~1,228 est. tokens vs ~4,506 for all 26 tools — a 72.7% reduction). Pass `--profile full` or set `TLDR_MCP_PROFILE=full` to expose all 26 tools over MCP; every deferred capability remains available via CLI (`tldrs`) and direct Python imports. Requires the FastMCP v1 API (`mcp>=1.26.0,<2.0.0`, installed via `uv pip install "tldr-swinton[mcp-server]"` or `uv pip install "mcp>=1.26.0,<2.0.0"`).
+
+## Exposed Core Profile (`--profile core`, default — 6 tools)
 
 **Cost ladder** (cheapest first):
 1. `extract(file, compact=True)` ~200 tok -- file map (use instead of Read for overview)
@@ -15,35 +17,29 @@ The MCP server is the primary agent interface. 24 tools organized by category.
 5. `impact(function)` ~300 tok -- reverse call graph (use before refactoring)
 6. `semantic(query)` ~300 tok -- meaning-based search (use instead of Grep for concepts)
 
-## Full Tool Catalog
+## Deferred / CLI-Routed Tools (20 tools — available via `tldrs` CLI or `--profile full`)
 
-| Category | Tool | Description |
-|----------|------|-------------|
-| **Navigation** | `tree` | File tree listing (paths only, no symbols) |
-| | `structure` | All symbols across a directory |
-| | `search` | Regex search (prefer built-in Grep) |
-| | `extract` | Function/class signatures from a file |
-| **Context** | `context` | Call graph from a symbol with presets |
-| | `diff_context` | Git-aware diff context with symbol mapping |
-| | `distill` | Compressed prescriptive context for sub-agent handoff |
-| | `delegate` | Prioritized retrieval plan for complex tasks |
-| **Flow Analysis** | `cfg` | Control flow graph (basic blocks, cyclomatic complexity) |
-| | `dfg` | Data flow graph (variable def-use chains) |
-| | `slice` | Program slice (lines affecting/affected by a given line) |
-| **Codebase Analysis** | `impact` | Reverse call graph (find all callers) |
-| | `dead` | Unreachable code detection (expensive) |
-| | `arch` | Architectural layer detection (expensive) |
-| | `calls` | Full cross-file call graph (expensive) |
-| **Import Analysis** | `imports` | Parse imports from a source file |
-| | `importers` | Find files importing a given module |
-| **Semantic Search** | `semantic` | Meaning-based code search via embeddings |
-| | `semantic_index` | Build/rebuild semantic index |
-| | `semantic_info` | Index metadata (backend, model, count) |
-| **Quality** | `diagnostics` | Type checker + linter (pyright + ruff) |
-| | `change_impact` | Find tests affected by changed files |
-| | `verify_coherence` | Cross-file consistency after multi-file edits |
-| **Structural** | `structural_search` | AST pattern matching via ast-grep |
-| **Admin** | `hotspots` | Most-accessed symbols across sessions |
-| | `status` | Daemon uptime and cache statistics |
+| Category | Tool | Default Route |
+|----------|------|---------------|
+| **Built-in Overlap** | `tree` | Built-in `Glob` or `tldrs tree` |
+| | `search` | Built-in `Grep` or `tldrs search <pattern>` |
+| | `imports` | Built-in `Read`, MCP `extract`, or `tldrs imports <file>` |
+| **Flow Analysis** | `cfg` | `tldrs cfg <file> <func>` |
+| | `dfg` | `tldrs dfg <file> <func>` |
+| | `slice` | `tldrs slice <file> <func> <line>` |
+| **Codebase Analysis** | `dead` | `tldrs dead <project>` (expensive whole-project scan) |
+| | `arch` | `tldrs arch <project>` (expensive whole-project scan) |
+| | `calls` | `tldrs calls <project>` (prefer MCP `context`/`impact`) |
+| | `importers` | `tldrs importers <module> <project>` |
+| | `structural_search` | `tldrs structural '<pattern>'` or `/tldrs-structural` |
+| | `change_impact` | `tldrs change-impact --git` |
+| **Context / Quality** | `distill` | `tldrs distill --task <task>` |
+| | `delegate` | `tldrs packet <task>` or `tldrs context <entry> --delegate <task>` |
+| | `diagnostics` | `tldrs diagnostics <path>` |
+| | `verify_coherence` | `tldrs diff-context` (auto-verifies multi-file diffs) |
+| **Semantic / Admin** | `semantic_index` | `tldrs index <project>` or `tldrs semantic index <project>` |
+| | `semantic_info` | `tldrs index --info` or `tldrs doctor` |
+| | `hotspots` | `tldrs hotspots` |
+| | `status` | `tldrs daemon status` |
 
-**Semantic index**: Run `semantic_index()` once before `semantic()`. Use `semantic_info()` to check status. Backends: `faiss` (lighter, Ollama) or `colbert` (better retrieval, heavier).
+**Semantic index**: Run `tldrs index .` (or `tldrs semantic index .`) once before `semantic()`, `tldrs index --info` for index metadata, and `tldrs semantic search <query>` for CLI semantic search. Backends: `faiss` (lighter, Ollama) or `colbert` (better retrieval, heavier).

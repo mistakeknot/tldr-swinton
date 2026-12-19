@@ -33,54 +33,27 @@ The product is intentionally small in interface shape but wide in analysis depth
 
 ### 2.2 MCP (`tldr-mcp`, server name `tldr-code`)
 
-The MCP surface is split by function and intentionally returns compact,
-LLM-friendly payloads.
+The MCP server defaults to the **6-tool `core` profile** (`extract`, `structure`, `context`, `diff_context`, `impact`, `semantic`) to keep Claude-facing schema overhead small. All 20 remaining tools route to the `tldrs` CLI by default and remain available over MCP via `--profile full` (or `TLDR_MCP_PROFILE=full`):
 
-#### Navigation
+#### Default Core MCP Profile (6 tools)
 
-- `tree`
-- `structure`
-- `search`
 - `extract`
-
-#### Context
-
+- `structure`
 - `context`
 - `diff_context`
-- `delegate`
-- `distill`
-
-#### Flow / Dataflow
-
-- `cfg`
-- `dfg`
-- `slice`
-
-#### Codebase analysis
-
 - `impact`
-- `dead`
-- `arch`
-- `calls`
-- `imports`
-- `importers`
-
-#### Semantic
-
 - `semantic`
-- `semantic_index`
-- `semantic_info`
 
-#### Quality / Utility
+#### Deferred to CLI / Opt-In `--profile full` (20 tools)
 
-- `diagnostics`
-- `change_impact`
-- `verify_coherence`
-- `structural_search`
-- `status`
-- `hotspots`
+- Navigation / Overlap: `tree`, `search`, `imports`
+- Context / Handoff: `delegate`, `distill`
+- Flow / Dataflow: `cfg`, `dfg`, `slice`
+- Codebase analysis: `dead`, `arch`, `calls`, `importers`
+- Semantic admin: `semantic_index`, `semantic_info`
+- Quality / Utility: `diagnostics`, `change_impact`, `verify_coherence`, `structural_search`, `status`, `hotspots`
 
-Total MCP tools in current surface: **24**.
+Default exposed MCP tools: **6** (`--profile core`). Full opt-in surface: **26** (`--profile full`).
 
 ## 3) Key Capabilities
 

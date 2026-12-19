@@ -17,7 +17,7 @@ src/tldr_swinton/
     │   ├── api.py             # High-level API functions
     │   ├── ast_extractor.py   # Data structures (FunctionInfo, ModuleInfo), Python extraction
     │   ├── hybrid_extractor.py # Multi-language extraction via tree-sitter
-    │   ├── mcp_server.py      # MCP server (24 tools, FastMCP)
+    │   ├── mcp_server.py      # MCP server (6 core tools default; 26 full via --profile full)
     │   ├── daemon.py          # Background daemon (socket-based)
     │   ├── cfg_extractor.py   # Control flow graph extraction
     │   ├── dfg_extractor.py   # Data flow graph extraction

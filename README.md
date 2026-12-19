@@ -148,11 +148,12 @@ The repo-scoped Agent Skill at `.codex/skills/tldrs-agent-workflow/SKILL.md` use
 ### MCP server
 
 ```bash
-uv pip install mcp
-tldr-mcp --project /path/to/project
+uv pip install "mcp>=1.26.0,<2.0.0"  # or: uv pip install "tldr-swinton[mcp-server]"
+tldr-mcp --project /path/to/project                 # default 'core' profile: 6 Claude-facing tools
+tldr-mcp --project /path/to/project --profile full  # optional full 26-tool profile
 ```
 
-Exposes tldrs commands as MCP tools: 1:1 mapping with the CLI. Add to your MCP config:
+Defaults to the 6 core reconnaissance tools (`extract`, `structure`, `context`, `diff_context`, `impact`, `semantic`) to keep upfront tool-schema overhead low while routing specialized commands (`cfg`, `dfg`, `slice`, `structural`, `arch`, `dead`, `change-impact`, `distill`, `index`, `daemon status`) to the `tldrs` CLI. Add to your MCP config:
 
 ```json
 {
@@ -256,6 +257,7 @@ All languages use tree-sitter for parsing (Python also supports native AST). Lan
 | `semantic` | Above + sentence-transformers + torch (1.3GB) | `uv pip install tldr-swinton[semantic]` |
 | `full` | Above + Ollama client + tiktoken | `uv pip install tldr-swinton[full]` |
 | `all` | Additional tree-sitter grammars (6 languages) | `uv pip install tldr-swinton[all]` |
+| `mcp-server` | MCP server (`mcp>=1.26.0,<2.0.0`, FastMCP v1 API) | `uv pip install "tldr-swinton[mcp-server]"` |
 | `test` | pytest | `uv pip install tldr-swinton[test]` |
 
 ### Ollama setup (Recommended for semantic search)
